@@ -1,11 +1,31 @@
 'use strict';
 const app = document.getElementById('app');
-const KEY = 'bunker';
+// Сховище може бути вимкнене (приватна вкладка, вбудований браузер), гра має працювати й тоді
+const store = (area, mem = {}) => ({
+  get(k) { try { return JSON.parse(window[area].getItem(k)); } catch { return mem[k] ?? null; } },
+  set(k, v) { mem[k] = v; try { window[area].setItem(k, JSON.stringify(v)); } catch { /* лишаємо в пам'яті */ } },
+});
+const local = store('localStorage'), perTab = store('sessionStorage');
+let device = local.get('bunker-device');
+if (!device) { device = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); local.set('bunker-device', device); }
+// Місця в кімнатах: { код: { token, name, at, left } }
+const seats = () => local.get('bunker-seats') || {};
+function setSeat(code, seat) {
+  const all = seats();
+  if (seat) all[code] = { ...all[code], ...seat, at: Date.now() }; else delete all[code];
+  local.set('bunker-seats', Object.fromEntries(Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 5)));
+}
 let tab = 'own', lastKey = '', lock;
 let ws, meta, state, retry = 0, skew = 0, seen = null, busyDialog = null;
-let session = JSON.parse(localStorage.getItem(KEY) || 'null');
+let picked = null;
 const invite = (new URLSearchParams(location.search).get('r') || '').replace(/\D/g, '').slice(0, 5);
-if (session && invite && invite !== session.code) session = null;
+// Спершу місце цієї вкладки, потім місце цього телефона в тій самій кімнаті
+let session = (() => {
+  const t = perTab.get('bunker-tab');
+  if (t && (!invite || invite === t.code)) return t;
+  const all = seats(), code = invite || Object.keys(all).sort((a, b) => all[b].at - all[a].at)[0], seat = all[code];
+  return seat && !seat.left ? { code, token: seat.token } : null;
+})();
 
 // Увесь текст іде через текстові вузли, тому імена гравців не можуть стати розміткою
 function h(tag, props, ...kids) {
@@ -32,21 +52,70 @@ function toast(text) {
 
 function connect() {
   if (ws && ws.readyState < 2) return;
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
-  ws.onopen = () => { retry = 0; if (session) send({ t: 'resume', ...session }); };
-  ws.onclose = () => { if (state) toast('Зв\'язок зник, підключаюсь знову'); setTimeout(connect, Math.min(8000, 500 * 2 ** retry++)); };
-  ws.onmessage = e => {
-    const m = JSON.parse(e.data);
-    if (m.t === 'meta') { meta = m; if (!session && !state) home(); }
-    if (m.t === 'joined') {
-      session = { code: m.code, token: m.token };
-      localStorage.setItem(KEY, JSON.stringify(session));
-      history.replaceState(null, '', `/?r=${m.code}`);
-    }
-    if (m.t === 'out') { session = state = seen = null; localStorage.removeItem(KEY); home(); }
-    if (m.t === 'error') toast(m.text);
-    if (m.t === 'state') { state = m.s; skew = m.s.now - Date.now(); render(); }
+  const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
+  sock.onopen = () => { retry = 0; if (session) send({ t: 'resume', ...session }); };
+  sock.onclose = () => {
+    if (sock !== ws) return;
+    if (state) toast('Зв\'язок зник, підключаюсь знову');
+    setTimeout(connect, Math.min(8000, 500 * 2 ** retry++));
   };
+  sock.onmessage = e => { if (sock === ws) receive(JSON.parse(e.data)); };
+}
+
+function receive(m) {
+  clearTimeout(probe);
+  if (m.t === 'meta') { meta = m; if (!session && !state) home(); }
+  if (m.t === 'joined') {
+    session = { code: m.code, token: m.token };
+    perTab.set('bunker-tab', session);
+    setSeat(m.code, { token: m.token, left: false });
+    history.replaceState(null, '', `/?r=${m.code}`);
+  }
+  if (m.t === 'out') {
+    const code = session?.code;
+    if (code) setSeat(code, m.why === 'left' ? { left: true } : null);
+    session = state = seen = picked = null; lastKey = '';
+    perTab.set('bunker-tab', null);
+    history.replaceState(null, '', '/');
+    busyDialog?.close();
+    home();
+    if (m.why !== 'left') toast(m.why === 'kick' ? 'Ведучий прибрав тебе з кімнати' : `Кімнати ${code ?? ''} вже немає`);
+  }
+  if (m.t === 'error') toast(m.text);
+  if (m.t === 'state') { state = m.s; skew = m.s.now - Date.now(); render(); }
+}
+
+// Після сну телефона сокет часто вдає живого. Питаємо сервер і без відповіді підключаємось наново
+let probe;
+function wake() {
+  if (document.hidden) return;
+  if (ws?.readyState === 1) {
+    ws.send('{"t":"hi"}');
+    clearTimeout(probe);
+    probe = setTimeout(() => { const old = ws; ws = null; old.close(); connect(); }, 2500);
+  } else connect();
+  if (state) keepAwake();
+}
+for (const ev of ['pageshow', 'online', 'focus']) addEventListener(ev, wake);
+document.addEventListener('visibilitychange', wake);
+
+// --- персонажі: виживальник у протигазі, колір і деталь на голові свої в кожного ---
+const COLORS = ['#e2574c', '#3f8fd6', '#f0b429', '#4fae5b', '#9a63c9', '#ef8a3c', '#35b3a7', '#e67fb0', '#8c6a4f', '#7d8b99', '#b7cc3d', '#5b63c7', '#c43d6b', '#f2ece0', '#2f6b4a', '#5fc4e8'];
+const HATS = [
+  '<rect x="42" y="3" width="16" height="13" rx="3" fill="#2b3836"/><circle cx="50" cy="9" r="5" fill="#fff3b0"/>',
+  '<path d="M66 16 74 2" stroke="#2b3836" stroke-width="4" stroke-linecap="round"/><circle cx="75" cy="3" r="4" fill="#c42a1c"/>',
+  '<path d="M34 16 40 3l7 9 6-11 5 11 9-7 1 12Z" fill="#2b3836"/>',
+  '<path d="M24 22C28 4 72 4 76 22Z" fill="#4a5956"/><rect x="18" y="19" width="64" height="6" rx="3" fill="#2b3836"/>',
+];
+function face(p, cls = 'face') {
+  const c = COLORS[p.color % COLORS.length], el = h('span', { class: cls, 'aria-hidden': 'true' });
+  el.innerHTML = `<svg viewBox="0 0 100 130"><path d="M30 104h16v20q0 5-5 5H27q-4 0-3-5Zm24 0h16l6 20q1 5-3 5H59q-5 0-5-5Z" fill="#2b3836"/>
+<path d="M14 112V66q0-18 18-18h36q18 0 18 18v46q0 5-5 5H19q-5 0-5-5Z" fill="${c}"/><path d="M66 48h2q18 0 18 18v46q0 5-5 5H66Z" fill="#15201f" opacity=".2"/>
+<path d="M18 46C18 22 32 12 50 12s32 10 32 34-14 38-32 38-32-14-32-38Z" fill="${c}"/><path d="M62 14c13 5 20 15 20 32 0 24-14 38-32 38 12-14 18-46 12-70Z" fill="#15201f" opacity=".2"/>
+<path d="M24 48c0-14 10-20 26-20s26 6 26 20-8 30-26 30-26-16-26-30Z" fill="#26312f"/>
+<circle cx="38" cy="46" r="11" fill="#9adbe0"/><circle cx="62" cy="46" r="11" fill="#9adbe0"/><path d="M31 44a8 8 0 0 1 7-6M55 44a8 8 0 0 1 7-6" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/>
+<circle cx="50" cy="69" r="12" fill="#55645f"/><circle cx="50" cy="69" r="7" fill="#15201f"/>${HATS[p.color % HATS.length]}</svg>`;
+  return el;
 }
 
 // --- вхід ---
@@ -70,14 +139,15 @@ const DOOR = `<svg class="door" viewBox="0 0 540 660" aria-hidden="true">
 
 function home() {
   document.documentElement.style.removeProperty('--paint');
-  const name = h('input', { id: 'name', type: 'text', maxlength: 20, autocomplete: 'nickname', value: localStorage.getItem('bunker-name') || '' });
+  const name = h('input', { id: 'name', type: 'text', maxlength: 20, autocomplete: 'nickname', value: local.get('bunker-name2') || '' });
   const code = h('input', { id: 'code', type: 'text', inputmode: 'numeric', maxlength: 5, autocomplete: 'off', value: invite });
   const go = m => {
     if (!name.value.trim()) { toast('Впиши ім\'я'); return name.focus(); }
     if (m.t === 'join' && !/^\d{5}$/.test(m.code)) { toast('У коді п\'ять цифр'); return code.focus(); }
-    localStorage.setItem('bunker-name', name.value.trim());
-    send({ ...m, name: name.value });
+    local.set('bunker-name2', name.value.trim());
+    send({ ...m, name: name.value, device });
   };
+  const old = Object.entries(seats()).sort((a, b) => b[1].at - a[1].at)[0];
   const art = h('div'); art.innerHTML = DOOR;
   app.replaceChildren(h('div', { class: 'wall home' }, art,
     h('section', { class: 'plate' },
@@ -86,7 +156,8 @@ function home() {
       h('form', { onsubmit: e => { e.preventDefault(); go({ t: 'join', code: code.value.trim() }); } },
         h('div', null, h('label', { for: 'name' }, 'Твоє ім\'я'), name),
         h('div', null, h('label', { for: 'code' }, 'Код кімнати'), h('div', { class: 'row' }, code, h('button', { class: 'main' }, 'Зайти'))),
-        h('p', { class: 'dim' }, 'Вилетів із гри? Введи той самий код і те саме ім\'я.'),
+        old ? btn(`Повернутись у кімнату ${old[0]}`, () => { session = { code: old[0], token: old[1].token }; send({ t: 'resume', ...session }); }, { class: 'main', id: 'back' })
+          : h('p', { class: 'dim' }, 'Вилетів із гри? Введи той самий код і те саме ім\'я.'),
         h('hr'),
         btn('Створити нову кімнату', () => go({ t: 'create' }))))));
 }
@@ -103,7 +174,7 @@ function ask(title, text, options) {
   busyDialog?.close();
   document.body.append(d); busyDialog = d; d.showModal();
 }
-const leave = () => ask('Вийти з гри?', 'Повернутися в цю партію вже не вийде.', [['Вийти', () => send({ t: 'leave' }), 'main']]);
+const leave = () => ask('Вийти з гри?', state.phase === 'lobby' ? 'Зайти знову можна за тим самим кодом.' : 'Твоє місце в бункері пропаде. Повернутись можна буде тільки глядачем.', [['Вийти', () => send({ t: 'leave' }), 'main']]);
 
 async function share() {
   const url = `${location.origin}/?r=${state.code}`;
@@ -117,7 +188,8 @@ function render() {
   if (theme) document.documentElement.style.setProperty('--paint', theme.paint); else document.documentElement.style.removeProperty('--paint');
   const focus = document.activeElement?.id, logTop = document.querySelector('.log ul')?.scrollTop;
   autoTab();
-  app.replaceChildren(state.phase === 'lobby' ? lobby() : game());
+  if (state.phase !== 'vote') picked = null;
+  app.replaceChildren(state.phase === 'lobby' ? lobby() : state.phase === 'vote' ? meeting() : state.phase === 'result' ? result() : game());
   document.documentElement.style.setProperty('--dock', `${document.querySelector('.dock')?.offsetHeight ?? 0}px`);
   keepAwake();
   if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
@@ -149,6 +221,13 @@ function lobby() {
   const set = v => { Object.assign(s, v); send({ t: 'settings', s: v }); };
   const sel = (id, label, val, opts) => h('label', { for: id }, label,
     h('select', { id, disabled: !host, onchange: e => set({ [id]: Number(e.target.value) }) }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t))));
+  const begin = () => {
+    const off = state.players.filter(p => !p.online);
+    if (!off.length) return send({ t: 'start' });
+    const opts = [['Почекати їх', () => {}, 'main'], ['Роздати картки й їм', () => send({ t: 'start' })]];
+    if (n - off.length >= 3) opts.push(['Почати без них', () => { off.forEach(p => send({ t: 'kick', id: p.id })); send({ t: 'start' }); }]);
+    ask('Не всі в мережі', `Зараз відключені: ${off.map(p => p.name).join(', ')}.`, opts);
+  };
   return h('div', { class: 'wall lobby' },
     h('div', { class: 'top' }, h('b', null, 'Бункер'), h('span', { class: 'grow' }), btn('Вийти', leave, { class: 'plain' })),
     h('div', { class: 'cols' },
@@ -156,7 +235,7 @@ function lobby() {
         h('p', null, 'Код кімнати'), h('div', { class: 'bigcode' }, state.code),
         btn('Покликати друзів', share, { id: 'share' }),
         h('ul', { class: 'people' }, state.players.map(p => h('li', null,
-          h('span', null, p.name, ' ', h('small', null, p.id === state.hostId ? 'ведучий' : p.online ? '' : 'не в мережі')),
+          face(p), h('span', { class: 'who' }, p.name, ' ', h('small', null, p.id === state.hostId ? 'ведучий' : p.online ? '' : 'не в мережі')),
           host && p.id !== state.me && btn('Прибрати', () => send({ t: 'kick', id: p.id }), { class: 'plain' }))))),
       h('section', { class: 'panel' },
         h('h2', null, host ? 'Які теми можуть випасти' : 'Теми, які можуть випасти'),
@@ -171,7 +250,7 @@ function lobby() {
           sel('spots', 'Місць у бункері', s.spots, [[0, 'Половина'], ...Array.from({ length: 15 }, (_, i) => [i + 1, String(i + 1)])]),
           sel('rounds', 'Раундів', s.rounds, [3, 4, 5, 6, 7, 8].map(x => [x, String(x)])),
           sel('talk', 'Обговорення', s.talk, [[60, '1 хвилина'], [120, '2 хвилини'], [180, '3 хвилини'], [300, '5 хвилин'], [600, '10 хвилин'], [0, 'Без таймера']])),
-        host ? btn(n < 3 ? `Чекаємо ще ${3 - n} ${plural(3 - n, 'гравця', 'гравців', 'гравців')}` : 'Роздати картки', () => send({ t: 'start' }), { class: 'main', id: 'start', disabled: n < 3 })
+        host ? btn(n < 3 ? `Чекаємо ще ${3 - n} ${plural(3 - n, 'гравця', 'гравців', 'гравців')}` : 'Роздати картки', begin, { class: 'main', id: 'start', disabled: n < 3 })
           : h('p', { class: 'dim' }, 'Ведучий налаштовує гру. Картки прийдуть, коли він натисне старт.'))));
 }
 
@@ -221,18 +300,6 @@ function stage(mine) {
     title = 'Обговорення';
     text = state.votesLeft ? `Далі голосування. Зовні лишиться ${state.votesLeft} ${plural(state.votesLeft, 'гравець', 'гравці', 'гравців')}.` : 'У цьому раунді нікого не виганяють.';
     if (host) btns = [state.endsAt ? btn('+1 хвилина', () => send({ t: 'moreTime' }), { id: 'more' }) : null, btn(state.votesLeft ? 'До голосування' : 'Наступний раунд', () => send({ t: 'endTalk' }), { id: 'endtalk' })];
-  } else if (state.phase === 'vote') {
-    const can = state.voters.includes(state.me), left = state.voters.filter(id => !byId(id).voted).length;
-    hot = can && !state.myVote;
-    title = state.tied ? 'Нічия, ще раз' : 'Хто лишиться зовні?';
-    text = !mine.alive ? `Ти вже зовні. Чекаємо голосів: ${left}.` : !can ? `Цього разу ти не голосуєш. Чекаємо голосів: ${left}.` : state.myVote ? `Голос можна змінити. Чекаємо ще ${left}.` : 'Обери, проти кого голосуєш.';
-    if (can) btns = state.candidates.filter(id => id !== state.me).map(id => btn(byId(id).name, () => send({ t: 'vote', to: id }), { id: 'c-' + id, class: state.myVote === id && 'on', 'aria-pressed': String(state.myVote === id) }));
-    if (host) btns.push(btn('Закрити голосування', () => ask('Закрити голосування?', `Ще не проголосували: ${left}. Рахуємо тільки ті голоси, що є.`, [['Закрити', () => send({ t: 'endVote' }), 'main']]), { class: 'plain' }));
-  } else if (state.phase === 'result') {
-    const r = state.result;
-    title = `${byId(r.out).name} лишається зовні`;
-    text = (r.votes.map(v => `${v.from} → ${v.to}${v.x2 ? ' (два голоси)' : ''}`).join(', ') || 'Ніхто не проголосував') + (r.lot ? '. Вирішив жереб.' : '.');
-    if (host) btns = [btn('Далі', () => send({ t: 'next' }), { id: 'next' })];
   } else {
     title = mine.alive ? 'Ти в бункері' : 'Ти лишаєшся зовні';
     text = `Усередині: ${state.players.filter(p => p.alive).map(p => p.name).join(', ')}.`;
@@ -244,12 +311,54 @@ function stage(mine) {
     btns.length ? h('div', { class: 'btns' }, btns) : null);
 }
 
+// --- голосування: спільний екран, плитка на кожного ---
+const ballots = (votes, id) => votes.filter(v => v.to === id).map(v => h('span', { class: 'ballot', style: `--i:${votes.indexOf(v)}`, title: byId(v.from).name }, face(byId(v.from)), v.x2 && h('b', null, '×2')));
+const order = () => [...state.players].sort((a, b) => b.alive - a.alive);
+
+function meeting() {
+  const mine = me(), can = state.voters.includes(state.me), left = state.voters.filter(id => !byId(id).voted);
+  const pickIt = id => { picked = picked === id ? null : id; render(); document.getElementById('t-' + id)?.scrollIntoView({ block: 'nearest' }); };
+  const text = !mine.alive ? 'Ти вже зовні, тільки спостерігаєш.' : !can ? 'Цього разу ти не голосуєш.' : state.myVote ? `Твій голос проти: ${byId(state.myVote).name}. Можна змінити.` : 'Торкнись гравця, щоб глянути його справу й проголосувати.';
+  return h('div', { class: 'meet' }, h('div', { class: 'monitor' },
+    h('header', null, h('div', null, h('h1', null, state.tied ? 'Нічия. Ще раз!' : 'Хто лишиться зовні?'), h('p', { 'aria-live': 'polite' }, text)), h('div', { class: 'clock', id: 'clock' })),
+    h('div', { class: 'tiles' }, order().map(p => {
+      const ok = can && p.id !== state.me && state.candidates.includes(p.id), on = picked === p.id;
+      const note = !p.alive ? 'зовні' : p.id === state.me ? 'це ти' : p.immune ? 'недоторканний' : state.tied && !state.candidates.includes(p.id) ? 'у безпеці' : p.mute ? 'без голосу' : p.cards.job && p.open.includes('job') ? p.cards.job : 'професія закрита';
+      return h('article', { class: ['tile', !p.alive && 'dead', on && 'on', state.myVote === p.id && 'chosen', p.alive && !state.candidates.includes(p.id) && 'safe'].filter(Boolean).join(' ') },
+        h('button', { type: 'button', class: 'pick', id: 't-' + p.id, 'aria-expanded': String(on), onclick: () => pickIt(p.id) },
+          face(p), h('span', { class: 'who' }, h('strong', null, p.name), h('small', null, note)),
+          p.voted && h('span', { class: 'voted' }, 'Голос є')),
+        state.tied && h('div', { class: 'ballots' }, ballots(state.tieVotes, p.id)),
+        on && h('div', { class: 'peek' },
+          h('ul', null, Object.entries(meta.cats).filter(([c]) => p.open.includes(c)).map(([c, label]) => h('li', null, h('span', null, label), h('b', null, p.cards[c])))),
+          h('div', { class: 'btns' }, ok && btn('Голосувати проти', () => { picked = null; send({ t: 'vote', to: p.id }); }, { class: 'main', id: 'do-' + p.id }), btn('Закрити', () => pickIt(p.id)))));
+    })),
+    h('footer', null, h('p', null, left.length ? `Чекаємо: ${left.map(id => byId(id).name).join(', ')}` : 'Усі проголосували'),
+      isHost() && btn('Закрити голосування', () => ask('Закрити голосування?', `Ще не проголосували: ${left.length}. Рахуємо тільки ті голоси, що є.`, [['Закрити', () => send({ t: 'endVote' }), 'main']]), { class: 'plain' }))));
+}
+
+// Спершу голоси по одному, потім сцена біля дверей. Час рахуємо від сервера, тому в усіх синхронно
+function result() {
+  const r = state.result, out = byId(r.out), more = state.players.filter(p => p.alive).length - state.spots;
+  const count = r.votes.reduce((n, v) => n + (v.to === r.out ? v.x2 ? 2 : 1 : 0), 0);
+  const el = Math.max(0, (Date.now() + skew - r.at) / 1000);
+  return h('div', { class: 'meet', style: `--el:${el}s;--n:${r.votes.length}` },
+    h('div', { class: 'monitor' }, h('header', null, h('div', null, h('h1', null, 'Рахуємо голоси'))),
+      h('div', { class: 'tiles' }, order().filter(p => p.alive || p.id === r.out).map(p => h('article', { class: 'tile' }, h('div', { class: 'pick' }, face(p), h('span', { class: 'who' }, h('strong', null, p.name))), h('div', { class: 'ballots' }, ballots(r.votes, p.id)))))),
+    h('section', { class: 'eject' },
+      h('div', { class: 'sky', 'aria-hidden': 'true' }, h('i', { class: 'sun' }), h('i', { class: 'ruins far' }), h('i', { class: 'ruins' }), h('i', { class: 'ground' }), h('i', { class: 'gate' }, h('i', { class: 'leaf' })), face(out, 'face fly')),
+      h('div', { class: 'words', 'aria-live': 'polite' }, h('h1', null, `${out.name} лишається зовні`),
+        h('p', null, r.votes.length ? `${r.lot ? 'Вирішив жереб. ' : ''}Проти: ${count} ${plural(count, 'голос', 'голоси', 'голосів')}.` : 'Ніхто не проголосував, вирішив жереб.'),
+        h('p', null, more > 0 ? `Зайвих у бункері ще ${more}.` : 'Місць вистачає всім, хто лишився.'),
+        isHost() ? btn('Далі', () => send({ t: 'next' }), { class: 'main', id: 'next' }) : h('p', { class: 'soft' }, 'Гра піде далі сама.'))));
+}
+
 function file(p, own) {
   const canOpen = own && state.current === p.id && !state.shown;
   const bioFirst = state.round === 1 && !p.open.includes('bio');
   const note = p.left ? 'поза грою' : !p.online ? 'не в мережі' : p.immune ? 'недоторканний' : p.mute ? 'без голосу' : state.phase === 'vote' && p.voted ? 'є голос' : p.id === state.hostId ? 'ведучий' : '';
   return h('article', { class: 'file' + (p.alive ? '' : ' out') + (state.current === p.id ? ' now' : '') },
-    h('header', null, h('h3', null, own ? `${p.name} (ти)` : p.name), h('small', null, note)),
+    h('header', null, face(p), h('h3', null, own ? `${p.name} (ти)` : p.name), h('small', null, note)),
     h('dl', null, Object.entries(meta.cats).map(([c, label], i) => {
       const open = p.open.includes(c), fresh = open && seen?.[p.id] && !seen[p.id].includes(c);
       return h('div', { class: !open && (own ? 'secret' : 'closed') }, h('dt', null, label), h('dd', { class: fresh && 'fresh' },
@@ -281,5 +390,5 @@ function tick() {
   c.classList.toggle('low', s <= 10);
 }
 setInterval(tick, 500);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { connect(); if (state) keepAwake(); } });
+
 connect();

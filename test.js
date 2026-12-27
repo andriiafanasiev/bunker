@@ -44,3 +44,22 @@ for (let g = 0; g < 1500; g++) {
 }
 assert.equal(played.size, Object.keys(SPECIALS).length, 'зіграно не всі спецкарти');
 console.log('1500 ігор зіграно, помилок немає');
+
+// Збереження й повернення посеред партії
+{
+  const r = new Room('2');
+  const [a, b, c] = ['Аня', 'Боря', 'Віка'].map(n => Object.assign(r.join(n, 'dev-' + n), { online: true }));
+  r.act(a, { t: 'start' });
+  const r2 = Room.restore(JSON.parse(JSON.stringify(r)), () => {});
+  assert.equal(r2.phase, 'reveal');
+  assert.deepEqual(r2.players[1].cards, b.cards);
+  assert.equal(r2.join('Зовсім інше', 'dev-Боря').id, b.id, 'пристрій упізнано');
+  assert.equal(r2.join('боря').id, b.id, 'нік упізнано');
+  assert.throws(() => r2.join('Чужий', 'dev-x'), /Гра вже йде/);
+  assert.throws(() => r.join('Аня', 'dev-x'), /зараз у грі/);
+  assert(!JSON.stringify(r.view(a)).includes(b.device) && !JSON.stringify(r.view(a)).includes(b.token), 'витік токена');
+  r.act(a, { t: 'kick', id: c.id });
+  assert.throws(() => r.join('Віка', 'dev-Віка'), /прибрав/);
+  r.reset(); r2.reset();
+  console.log('Збереження й повернення працюють');
+}

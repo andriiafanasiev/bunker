@@ -3,7 +3,8 @@ import { THEMES, COMMON, CATS } from './content.js';
 
 export const MIN_PLAYERS = 3;
 export const MAX_PLAYERS = 16;
-const RESULT_SEC = 20;
+const RESULT_SEC = 25;
+const VOTE_SEC = 90;
 
 const pick = a => a[randomInt(a.length)];
 const between = (a, b) => a + randomInt(b - a + 1);
@@ -17,6 +18,7 @@ const years = n => {
   if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return `${n} роки`;
   return `${n} років`;
 };
+const COLORS = Array.from({ length: MAX_PLAYERS }, (_, i) => i);
 const cleanName = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 20);
 const fail = msg => { throw new Error(msg); };
 
@@ -44,6 +46,7 @@ export class Room {
     this.onChange = onChange;
     this.players = [];
     this.hostId = null;
+    this.ownerId = null; // хто створив кімнату: повернувшись, знову стає ведучим
     this.settings = { themes: ['classic'], mix: false, spots: 0, rounds: 5, talk: 180 };
     this.touched = Date.now();
     this.reset();
@@ -52,33 +55,45 @@ export class Room {
   reset() {
     clearTimeout(this.timer);
     Object.assign(this, { phase: 'lobby', round: 0, order: [], turn: 0, shown: false, endsAt: 0, world: null,
-      spots: 0, ballots: {}, tied: null, votesLeft: 0, result: null, verdict: {}, log: [], used: {} });
+      spots: 0, ballots: {}, tied: null, tieVotes: [], votesLeft: 0, result: null, verdict: {}, log: [], used: {} });
   }
 
   // --- гравці ---
-  join(name) {
+  join(name, device = '') {
+    device = typeof device === 'string' ? device.slice(0, 64) : '';
     name = cleanName(name);
     if (!name) fail('Впиши ім\'я');
     const same = this.byName(name);
-    if (same) {
-      if (same.left) fail('Цей гравець вийшов із партії, повернутись не можна');
-      if (same.online) fail('Гравець із таким ім\'ям зараз у грі');
-      return same; // вилетів і повертається за ніком
+    if (same) { // вилетів і повертається за ніком
+      if (same.kicked) fail('Ведучий прибрав цього гравця з партії');
+      if (same.online && !(device && same.device === device)) fail('Гравець із таким ім\'ям зараз у грі');
+      if (device) same.device = device;
+      return this.back(same);
+    }
+    // той самий телефон, але ім'я вписали інше
+    const mine = device && this.players.find(p => p.device === device && !p.online && !p.kicked);
+    if (mine) {
+      if (this.phase === 'lobby') mine.name = name;
+      return this.back(mine);
     }
     if (this.phase !== 'lobby') fail('Гра вже йде. Дочекайся наступної');
     if (this.players.length >= MAX_PLAYERS) fail(`Кімната повна, максимум ${MAX_PLAYERS}`);
-    const p = { id: randomBytes(4).toString('hex'), token: randomBytes(16).toString('hex'), name, online: false, alive: true, left: false, cards: {}, open: [] };
+    const p = { id: randomBytes(4).toString('hex'), token: randomBytes(16).toString('hex'), device, name, color: COLORS.find(c => !this.players.some(x => x.color === c)), online: false, alive: true, left: false, cards: {}, open: [] };
     this.players.push(p);
     this.hostId ??= p.id;
+    this.ownerId ??= p.id;
     return p;
   }
 
+  // Хто вийшов сам, повертається глядачем: місце в бункері вже втрачено
+  back(p) { p.left = false; return p; }
   byName(name) { name = cleanName(name).toLowerCase(); return this.players.find(p => p.name.toLowerCase() === name); }
   get(id) { return this.players.find(p => p.id === id); }
   get alive() { return this.players.filter(p => p.alive); }
   say(text) { this.log.push({ round: this.round, text }); if (this.log.length > 80) this.log.shift(); }
 
   remove(p) {
+    if (this.ownerId === p.id) this.ownerId = null;
     if (this.phase === 'lobby') this.players = this.players.filter(x => x !== p);
     else {
       const wasCurrent = this.phase === 'reveal' && this.order[this.turn] === p.id;
@@ -165,11 +180,15 @@ export class Room {
   }
 
   // --- хід гри ---
-  setTimer(sec, fn) {
+  timeUp() {
+    if (this.phase === 'talk') this.afterTalk();
+    else if (this.phase === 'vote') this.tally();
+    else if (this.phase === 'result') this.afterResult();
+  }
+  setTimer(sec) {
     clearTimeout(this.timer);
     this.endsAt = sec ? Date.now() + sec * 1000 : 0;
-    this.onTime = fn;
-    if (sec) { this.timer = setTimeout(() => { fn(); this.onChange(); }, sec * 1000); this.timer.unref?.(); }
+    if (sec) { this.timer = setTimeout(() => { this.timeUp(); this.onChange(); }, sec * 1000); this.timer.unref?.(); }
   }
 
   startRound() {
@@ -194,7 +213,7 @@ export class Room {
       // перший раунд без вигнання: розмову пропускаємо
       if (this.round === 1 && !this.votesLeft) return this.startRound();
       this.phase = 'talk';
-      this.setTimer(this.settings.talk, () => this.afterTalk());
+      this.setTimer(this.settings.talk);
     } else if (!this.closed(this.get(this.order[this.turn])).length) this.shown = true;
   }
 
@@ -209,11 +228,12 @@ export class Room {
     else this.startRound();
   }
 
-  startVote(tied = null) {
+  startVote(tied = null, votes = []) {
     this.phase = 'vote';
     this.ballots = {};
     this.tied = tied;
-    this.setTimer(0);
+    this.tieVotes = votes;
+    this.setTimer(VOTE_SEC);
     if (!this.voters().length) this.tally();
   }
 
@@ -235,10 +255,10 @@ export class Room {
     for (const [from, to] of Object.entries(this.ballots)) if (to in score) score[to] += this.get(from).double ? 2 : 1;
     const max = Math.max(...Object.values(score));
     const top = cand.filter(p => score[p.id] === max);
-    const votes = Object.entries(this.ballots).map(([f, t]) => ({ from: this.get(f).name, to: this.get(t).name, x2: !!this.get(f).double }));
+    const votes = Object.entries(this.ballots).map(([f, t]) => ({ from: f, to: t, x2: !!this.get(f).double }));
     if (top.length > 1 && !this.tied && max > 0) {
       this.say(`Нічия: ${top.map(p => p.name).join(', ')}. Переголосування`);
-      return this.startVote(top.map(p => p.id));
+      return this.startVote(top.map(p => p.id), votes);
     }
     const out = pick(top);
     out.alive = false;
@@ -246,10 +266,11 @@ export class Room {
     this.players.forEach(p => { p.mute = false; p.double = false; });
     this.votesLeft--;
     this.tied = null;
-    this.result = { out: out.id, votes, lot: top.length > 1 };
+    this.result = { out: out.id, votes, lot: top.length > 1, at: Date.now() };
+    if (votes.length) this.say(`Голоси: ${votes.map(v => `${this.get(v.from).name} → ${this.get(v.to).name}`).join(', ')}`);
     this.say(`${out.name} лишається зовні${top.length > 1 ? ' (вирішив жереб)' : ''}`);
     this.phase = 'result';
-    this.setTimer(RESULT_SEC, () => this.afterResult());
+    this.setTimer(RESULT_SEC);
   }
 
   afterResult() {
@@ -344,7 +365,7 @@ export class Room {
         break;
       case 'moreTime':
         host(); phase('talk');
-        if (this.endsAt) this.setTimer(Math.ceil((this.endsAt - Date.now()) / 1000) + 60, this.onTime);
+        if (this.endsAt) this.setTimer(Math.ceil((this.endsAt - Date.now()) / 1000) + 60);
         break;
       case 'endTalk': host(); phase('talk'); this.afterTalk(); break;
       case 'vote':
@@ -364,12 +385,27 @@ export class Room {
         host();
         const x = this.get(m.id);
         if (!x || x === p) fail('Немає кого прибирати');
+        x.kicked = true;
         this.remove(x);
         break;
       }
       case 'leave': this.remove(p); break;
       default: fail('Невідома дія');
     }
+  }
+
+  // --- збереження на диск, щоб перезапуск сервера не вбивав партії ---
+  toJSON() {
+    const { timer, onChange, used, ...rest } = this;
+    return { ...rest, used: Object.fromEntries(Object.entries(used).map(([k, v]) => [k, [...v]])) };
+  }
+  static restore(data, onChange) {
+    const r = new Room(data.code, onChange);
+    Object.assign(r, data);
+    r.used = Object.fromEntries(Object.entries(data.used).map(([k, v]) => [k, new Set(v)]));
+    r.players.forEach(p => { p.online = false; });
+    if (r.endsAt) r.setTimer(Math.max(15, Math.ceil((r.endsAt - Date.now()) / 1000)));
+    return r;
   }
 
   // Кожен бачить чужі закриті картки лише як null
@@ -383,12 +419,12 @@ export class Room {
       votesLeft: this.votesLeft, result: this.result, log: this.log.slice(-40),
       candidates: voting ? this.candidates().map(p => p.id) : [],
       voters: voting ? this.voters().map(p => p.id) : [],
-      tied: !!this.tied, myVote: this.ballots[me.id] ?? null,
+      tied: !!this.tied, tieVotes: this.tieVotes, myVote: this.ballots[me.id] ?? null,
       crises: this.phase === 'final' ? this.crises : [],
       verdict: { yes: v.filter(Boolean).length, no: v.filter(x => !x).length, mine: this.verdict[me.id] ?? null },
       special: me.special && this.phase !== 'lobby' ? { ...SPECIALS[me.special], used: me.specialUsed } : null,
       players: this.players.map(p => ({
-        id: p.id, name: p.name, online: p.online, alive: p.alive, left: p.left, open: p.open,
+        id: p.id, name: p.name, color: p.color, online: p.online, alive: p.alive, left: p.left, open: p.open,
         immune: !!p.immune, mute: !!p.mute, voted: voting && !!this.ballots[p.id],
         cards: Object.fromEntries(Object.keys(CATS).map(c => [c, p === me || p.open.includes(c) ? p.cards[c] ?? null : null])),
       })),

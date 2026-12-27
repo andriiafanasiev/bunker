@@ -1,6 +1,8 @@
 import http from 'node:http';
 import os from 'node:os';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Room } from './game.js';
@@ -16,6 +18,32 @@ const META = { cats: CATS, themes: Object.entries(THEMES).map(([id, t]) => ({ id
 const rooms = new Map();
 const MAX_ROOMS = 500;
 
+// Кімнати лежать у файлі, тому партія переживає перезапуск сервера
+const DIR = process.env.DATA_DIR || fileURLToPath(new URL('./.data', import.meta.url));
+const FILE = `${DIR}/rooms.json`;
+const dump = () => JSON.stringify([...rooms.values()]);
+let saveTimer = null;
+function save() {
+  saveTimer ??= setTimeout(async () => {
+    try { await mkdir(DIR, { recursive: true }); await writeFile(`${FILE}.tmp`, dump(), { mode: 0o600 }); await rename(`${FILE}.tmp`, FILE); }
+    catch (e) { console.error('Не вдалося зберегти кімнати:', e.message); }
+    saveTimer = null;
+  }, 1000);
+}
+function load() {
+  let list = [];
+  try { list = JSON.parse(readFileSync(FILE, 'utf8')); }
+  catch (e) { if (e.code !== 'ENOENT') console.error('Не вдалося прочитати кімнати:', e.message); }
+  for (const d of list) {
+    try { const r = Room.restore(d, () => broadcast(r)); rooms.set(r.code, r); }
+    catch (e) { console.error(`Кімнату ${d?.code} не відновлено:`, e.message); }
+  }
+}
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
+  try { mkdirSync(DIR, { recursive: true }); writeFileSync(FILE, dump(), { mode: 0o600 }); } catch { /* диск недоступний */ }
+  process.exit(0);
+});
+
 const server = http.createServer(async (req, res) => {
   const file = FILES[req.url.split('?')[0]];
   if (!file) { res.writeHead(404).end('404'); return; }
@@ -29,9 +57,10 @@ const wss = new WebSocketServer({ server, maxPayload: 4096 });
 const send = (ws, m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
 
 function broadcast(room) {
+  save();
   for (const ws of wss.clients) {
     if (ws.room !== room) continue;
-    if (!room.players.includes(ws.player) || ws.player.left) { send(ws, { t: 'out' }); ws.room = ws.player = null; continue; }
+    if (!room.players.includes(ws.player) || ws.player.left) { send(ws, { t: 'out', why: ws.player.kicked ? 'kick' : 'left' }); ws.room = ws.player = null; continue; }
     send(ws, { t: 'state', s: room.view(ws.player) });
   }
 }
@@ -45,9 +74,7 @@ function detach(ws) {
   broadcast(room);
   setTimeout(() => {
     if (player.online || !room.players.includes(player)) return;
-    if (room.phase === 'lobby') room.remove(player);
-    else if (room.hostId === player.id) room.passHost();
-    broadcast(room);
+    if (room.hostId === player.id) { room.passHost(); broadcast(room); }
   }, 30000).unref();
 }
 
@@ -55,7 +82,8 @@ function attach(ws, room, player) {
   if (ws.room) detach(ws);
   ws.room = room; ws.player = player; player.online = true;
   const host = room.get(room.hostId);
-  if (!host || (!host.online && host.left)) room.passHost();
+  if (player.id === room.ownerId) room.hostId = player.id;
+  else if (!host || host.left) room.passHost();
   send(ws, { t: 'joined', code: room.code, token: player.token });
   broadcast(room);
 }
@@ -94,22 +122,23 @@ wss.on('connection', ws => {
       if (m.t === 'create') {
         if (!String(m.name ?? '').trim()) throw new Error('Впиши ім\'я');
         const room = newRoom();
-        return attach(ws, room, room.join(m.name));
+        return attach(ws, room, room.join(m.name, m.device));
       }
       if (m.t === 'join') {
         const room = rooms.get(String(m.code));
         if (!room) throw new Error('Кімнати з таким кодом немає');
         const old = room.byName(m.name);
-        if (old?.online && ws.player !== old) await dropDead(old);
+        if (old?.online && ws.player !== old && old.device !== m.device) await dropDead(old);
         if (ws.readyState !== 1) return;
-        return attach(ws, room, room.join(m.name));
+        return attach(ws, room, room.join(m.name, m.device));
       }
+      if (m.t === 'hi') return send(ws, { t: 'hi' });
       if (m.t === 'resume') {
         const room = rooms.get(String(m.code));
-        const p = room?.players.find(x => x.token === m.token && !x.left);
-        return p ? attach(ws, room, p) : send(ws, { t: 'out' });
+        const p = room?.players.find(x => x.token === m.token && !x.kicked);
+        return p ? attach(ws, room, room.back(p)) : send(ws, { t: 'out', why: 'gone' });
       }
-      if (!ws.room) return send(ws, { t: 'out' });
+      if (!ws.room) return send(ws, { t: 'out', why: 'gone' });
       const { room } = ws;
       room.act(ws.player, m);
       broadcast(room);
@@ -125,10 +154,11 @@ setInterval(() => {
 setInterval(() => {
   for (const [code, r] of rooms) {
     const idle = Date.now() - r.touched;
-    if (idle > 6 * 3600e3 || (idle > 1800e3 && !r.players.some(p => p.online))) { r.reset(); rooms.delete(code); }
+    if (idle > 6 * 3600e3 || (idle > 1800e3 && !r.players.some(p => p.online))) { r.reset(); rooms.delete(code); save(); }
   }
 }, 60000).unref();
 
+load();
 server.listen(PORT, () => {
   console.log(`Бункер: http://localhost:${PORT}`);
   for (const a of Object.values(os.networkInterfaces()).flat())
