@@ -4,7 +4,7 @@
 const l = s => s.trim().split('\n').map(x => x.trim()).filter(Boolean);
 
 export const CATS = {
-  job: 'Професія', race: 'Раса', bio: 'Біологія', body: 'Тіло', health: 'Здоров\'я', trait: 'Характер',
+  bio: 'Стать і вік', job: 'Професія', race: 'Раса', body: 'Тіло', health: 'Здоров\'я', trait: 'Характер',
   hobby: 'Хобі', phobia: 'Фобія', bag: 'Багаж', fact: 'Факт',
 };
 

@@ -86,6 +86,7 @@ function home() {
       h('form', { onsubmit: e => { e.preventDefault(); go({ t: 'join', code: code.value.trim() }); } },
         h('div', null, h('label', { for: 'name' }, 'Твоє ім\'я'), name),
         h('div', null, h('label', { for: 'code' }, 'Код кімнати'), h('div', { class: 'row' }, code, h('button', { class: 'main' }, 'Зайти'))),
+        h('p', { class: 'dim' }, 'Вилетів із гри? Введи той самий код і те саме ім\'я.'),
         h('hr'),
         btn('Створити нову кімнату', () => go({ t: 'create' }))))));
 }
@@ -209,9 +210,9 @@ function stage(mine) {
     hot = true;
     title = state.shown ? 'Розкажи про себе' : 'Твій хід';
     text = state.shown ? 'Поясни групі, чому ця картка корисна. Потім передай хід.'
-      : state.round === 1 && !mine.open.includes('job') ? 'Перший раунд: відкрий свою професію.' : 'Відкрий одну картку у своїй справі.';
+      : state.round === 1 && !mine.open.includes('bio') ? 'Перший раунд: усі відкривають стать і вік.' : 'Відкрий одну картку у своїй справі.';
     if (state.shown) btns = [btn('Передати хід', () => send({ t: 'endTurn' }), { id: 'end' })];
-    else if (state.round === 1 && !mine.open.includes('job')) btns = [btn('Відкрити професію', () => send({ t: 'reveal', cat: 'job' }), { id: 'rv' })];
+    else if (state.round === 1 && !mine.open.includes('bio')) btns = [btn('Відкрити стать і вік', () => send({ t: 'reveal', cat: 'bio' }), { id: 'rv' })];
   } else if (state.phase === 'reveal') {
     title = `Хід: ${cur.name}`;
     text = state.shown ? 'Картку відкрито, слухаємо.' : cur.online ? 'Обирає, яку картку відкрити.' : 'Гравець не в мережі.';
@@ -245,7 +246,7 @@ function stage(mine) {
 
 function file(p, own) {
   const canOpen = own && state.current === p.id && !state.shown;
-  const jobFirst = state.round === 1 && !p.open.includes('job');
+  const bioFirst = state.round === 1 && !p.open.includes('bio');
   const note = p.left ? 'поза грою' : !p.online ? 'не в мережі' : p.immune ? 'недоторканний' : p.mute ? 'без голосу' : state.phase === 'vote' && p.voted ? 'є голос' : p.id === state.hostId ? 'ведучий' : '';
   return h('article', { class: 'file' + (p.alive ? '' : ' out') + (state.current === p.id ? ' now' : '') },
     h('header', null, h('h3', null, own ? `${p.name} (ти)` : p.name), h('small', null, note)),
@@ -253,7 +254,7 @@ function file(p, own) {
       const open = p.open.includes(c), fresh = open && seen?.[p.id] && !seen[p.id].includes(c);
       return h('div', { class: !open && (own ? 'secret' : 'closed') }, h('dt', null, label), h('dd', { class: fresh && 'fresh' },
         p.cards[c] ?? h('span', { class: 'cover', role: 'img', 'aria-label': 'закрито', style: `--w:${55 + (i * 37 + p.name.length * 13) % 45}%` }),
-        canOpen && !open && (!jobFirst || c === 'job') && btn('Відкрити', () => send({ t: 'reveal', cat: c }), { id: 'open-' + c, 'aria-label': `Відкрити: ${label}` })));
+        canOpen && !open && (!bioFirst || c === 'bio') && btn('Відкрити', () => send({ t: 'reveal', cat: c }), { id: 'open-' + c, 'aria-label': `Відкрити: ${label}` })));
     })),
     !own && p.open.length < Object.keys(meta.cats).length && h('div', { class: 'left', role: 'img', 'aria-label': `Закритих карток: ${Object.keys(meta.cats).length - p.open.length}` },
       Object.keys(meta.cats).filter(c => !p.open.includes(c)).map(() => h('i'))),

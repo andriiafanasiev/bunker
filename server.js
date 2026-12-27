@@ -60,6 +60,18 @@ function attach(ws, room, player) {
   broadcast(room);
 }
 
+// Телефон міг зникнути без прощання. Питаємо старе з'єднання, чи воно живе:
+// мовчить 2 секунди, значить гравець вилетів і місце можна віддати.
+async function dropDead(player) {
+  const old = [...wss.clients].filter(w => w.player === player);
+  await Promise.all(old.map(w => new Promise(done => {
+    const t = setTimeout(() => { w.terminate(); detach(w); done(); }, 2000);
+    w.once('pong', () => { clearTimeout(t); done(); });
+    w.once('close', () => { clearTimeout(t); done(); });
+    try { w.ping(); } catch { /* сокет уже закривається, спрацює таймер */ }
+  })));
+}
+
 function newRoom() {
   if (rooms.size >= MAX_ROOMS) throw new Error('Забагато кімнат, спробуй пізніше');
   let code;
@@ -75,7 +87,7 @@ wss.on('connection', ws => {
   ws.on('error', () => {});
   ws.on('close', () => detach(ws));
   send(ws, { t: 'meta', ...META });
-  ws.on('message', raw => {
+  ws.on('message', async raw => {
     try {
       const m = JSON.parse(raw);
       if (!m || typeof m !== 'object') return;
@@ -87,6 +99,9 @@ wss.on('connection', ws => {
       if (m.t === 'join') {
         const room = rooms.get(String(m.code));
         if (!room) throw new Error('Кімнати з таким кодом немає');
+        const old = room.byName(m.name);
+        if (old?.online && ws.player !== old) await dropDead(old);
+        if (ws.readyState !== 1) return;
         return attach(ws, room, room.join(m.name));
       }
       if (m.t === 'resume') {

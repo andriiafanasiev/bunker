@@ -31,8 +31,8 @@ for (let g = 0; g < 1500; g++) {
     else if (r.phase === 'reveal') {
       const cur = r.get(r.order[r.turn]);
       if (cur !== host && Math.random() < .1) r.act(host, { t: 'endTurn', who: cur.id });
-      else { if (!r.shown) r.act(cur, { t: 'reveal', cat: r.round === 1 && !cur.open.includes('job') ? 'job' : rnd(r.closed(cur)) }); r.act(cur, { t: 'endTurn' }); }
-    } else if (r.phase === 'talk') r.act(host, { t: 'endTalk' });
+      else { if (!r.shown) r.act(cur, { t: 'reveal', cat: r.round === 1 && !cur.open.includes('bio') ? 'bio' : rnd(r.closed(cur)) }); if (r.phase === 'reveal' && r.shown && r.order[r.turn] === cur.id) r.act(cur, { t: 'endTurn' }); }
+    } else if (r.phase === 'talk') { assert(r.round > 1 || r.votesLeft, 'зайва розмова в першому раунді'); r.act(host, { t: 'endTalk' }); }
     else if (r.phase === 'vote') {
       if (Math.random() < .02) r.act(host, { t: 'endVote' });
       else quiet(() => r.act(p, { t: 'vote', to: rnd(r.candidates()).id }));

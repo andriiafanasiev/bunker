@@ -17,6 +17,7 @@ const years = n => {
   if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return `${n} роки`;
   return `${n} років`;
 };
+const cleanName = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 20);
 const fail = msg => { throw new Error(msg); };
 
 export const SPECIALS = {
@@ -56,12 +57,13 @@ export class Room {
 
   // --- гравці ---
   join(name) {
-    name = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    name = cleanName(name);
     if (!name) fail('Впиши ім\'я');
-    const same = this.players.find(p => p.name.toLowerCase() === name.toLowerCase());
+    const same = this.byName(name);
     if (same) {
-      if (same.online || same.left) fail('Таке ім\'я вже зайняте');
-      return same; // повернувся з іншого пристрою
+      if (same.left) fail('Цей гравець вийшов із партії, повернутись не можна');
+      if (same.online) fail('Гравець із таким ім\'ям зараз у грі');
+      return same; // вилетів і повертається за ніком
     }
     if (this.phase !== 'lobby') fail('Гра вже йде. Дочекайся наступної');
     if (this.players.length >= MAX_PLAYERS) fail(`Кімната повна, максимум ${MAX_PLAYERS}`);
@@ -71,6 +73,7 @@ export class Room {
     return p;
   }
 
+  byName(name) { name = cleanName(name).toLowerCase(); return this.players.find(p => p.name.toLowerCase() === name); }
   get(id) { return this.players.find(p => p.id === id); }
   get alive() { return this.players.filter(p => p.alive); }
   say(text) { this.log.push({ round: this.round, text }); if (this.log.length > 80) this.log.shift(); }
@@ -188,6 +191,8 @@ export class Room {
     this.shown = false;
     do this.turn++; while (this.turn < this.order.length && !this.get(this.order[this.turn]).alive);
     if (this.turn >= this.order.length) {
+      // перший раунд без вигнання: розмову пропускаємо
+      if (this.round === 1 && !this.votesLeft) return this.startRound();
       this.phase = 'talk';
       this.setTimer(this.settings.talk, () => this.afterTalk());
     } else if (!this.closed(this.get(this.order[this.turn])).length) this.shown = true;
@@ -322,8 +327,9 @@ export class Room {
         if (!mine) fail('Зараз не твій хід');
         if (this.shown) fail('У цьому раунді ти вже відкрив картку');
         if (!this.closed(p).includes(m.cat)) fail('Цю картку вже відкрито');
-        if (this.round === 1 && m.cat !== 'job' && !p.open.includes('job')) fail('У першому раунді всі відкривають професію');
+        if (this.round === 1 && m.cat !== 'bio' && !p.open.includes('bio')) fail('У першому раунді всі відкривають стать і вік');
         this.reveal(p, m.cat); this.shown = true;
+        if (this.round === 1) this.nextTurn(); // стать і вік пояснювати не треба
         break;
       }
       case 'endTurn':
@@ -332,7 +338,7 @@ export class Room {
         if (!this.shown) {
           if (mine) fail('Спочатку відкрий картку');
           const cur = this.get(this.order[this.turn]), c = this.closed(cur);
-          this.reveal(cur, this.round === 1 && c.includes('job') ? 'job' : pick(c));
+          this.reveal(cur, this.round === 1 && c.includes('bio') ? 'bio' : pick(c));
         }
         this.nextTurn();
         break;
