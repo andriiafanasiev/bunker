@@ -1,0 +1,121 @@
+import http from 'node:http';
+import os from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { randomInt } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import { Room } from './game.js';
+import { THEMES, CATS } from './content.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const FILES = {
+  '/': ['index.html', 'text/html'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/style.css': ['style.css', 'text/css'],
+};
+const META = { cats: CATS, themes: Object.entries(THEMES).map(([id, t]) => ({ id, name: t.name, about: t.about, paint: t.paint })) };
+const rooms = new Map();
+const MAX_ROOMS = 500;
+
+const server = http.createServer(async (req, res) => {
+  const file = FILES[req.url.split('?')[0]];
+  if (!file) { res.writeHead(404).end('404'); return; }
+  try {
+    const body = await readFile(new URL(`./public/${file[0]}`, import.meta.url));
+    res.writeHead(200, { 'content-type': `${file[1]}; charset=utf-8`, 'cache-control': 'no-cache' }).end(body);
+  } catch { res.writeHead(500).end('500'); }
+});
+
+const wss = new WebSocketServer({ server, maxPayload: 4096 });
+const send = (ws, m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+
+function broadcast(room) {
+  for (const ws of wss.clients) {
+    if (ws.room !== room) continue;
+    if (!room.players.includes(ws.player) || ws.player.left) { send(ws, { t: 'out' }); ws.room = ws.player = null; continue; }
+    send(ws, { t: 'state', s: room.view(ws.player) });
+  }
+}
+const connected = p => [...wss.clients].some(w => w.player === p && w.readyState === 1);
+
+function detach(ws) {
+  const { room, player } = ws;
+  ws.room = ws.player = null;
+  if (!room || connected(player)) return;
+  player.online = false;
+  broadcast(room);
+  setTimeout(() => {
+    if (player.online || !room.players.includes(player)) return;
+    if (room.phase === 'lobby') room.remove(player);
+    else if (room.hostId === player.id) room.passHost();
+    broadcast(room);
+  }, 30000).unref();
+}
+
+function attach(ws, room, player) {
+  if (ws.room) detach(ws);
+  ws.room = room; ws.player = player; player.online = true;
+  const host = room.get(room.hostId);
+  if (!host || (!host.online && host.left)) room.passHost();
+  send(ws, { t: 'joined', code: room.code, token: player.token });
+  broadcast(room);
+}
+
+function newRoom() {
+  if (rooms.size >= MAX_ROOMS) throw new Error('Забагато кімнат, спробуй пізніше');
+  let code;
+  do code = String(randomInt(10000, 100000)); while (rooms.has(code));
+  const room = new Room(code, () => broadcast(room));
+  rooms.set(code, room);
+  return room;
+}
+
+wss.on('connection', ws => {
+  ws.live = true;
+  ws.on('pong', () => { ws.live = true; });
+  ws.on('error', () => {});
+  ws.on('close', () => detach(ws));
+  send(ws, { t: 'meta', ...META });
+  ws.on('message', raw => {
+    try {
+      const m = JSON.parse(raw);
+      if (!m || typeof m !== 'object') return;
+      if (m.t === 'create') {
+        if (!String(m.name ?? '').trim()) throw new Error('Впиши ім\'я');
+        const room = newRoom();
+        return attach(ws, room, room.join(m.name));
+      }
+      if (m.t === 'join') {
+        const room = rooms.get(String(m.code));
+        if (!room) throw new Error('Кімнати з таким кодом немає');
+        return attach(ws, room, room.join(m.name));
+      }
+      if (m.t === 'resume') {
+        const room = rooms.get(String(m.code));
+        const p = room?.players.find(x => x.token === m.token && !x.left);
+        return p ? attach(ws, room, p) : send(ws, { t: 'out' });
+      }
+      if (!ws.room) return send(ws, { t: 'out' });
+      const { room } = ws;
+      room.act(ws.player, m);
+      broadcast(room);
+    } catch (e) {
+      send(ws, { t: 'error', text: e instanceof SyntaxError ? 'Зламане повідомлення' : e.message });
+    }
+  });
+});
+
+setInterval(() => {
+  for (const ws of wss.clients) { if (!ws.live) { ws.terminate(); continue; } ws.live = false; ws.ping(); }
+}, 25000).unref();
+setInterval(() => {
+  for (const [code, r] of rooms) {
+    const idle = Date.now() - r.touched;
+    if (idle > 6 * 3600e3 || (idle > 1800e3 && !r.players.some(p => p.online))) { r.reset(); rooms.delete(code); }
+  }
+}, 60000).unref();
+
+server.listen(PORT, () => {
+  console.log(`Бункер: http://localhost:${PORT}`);
+  for (const a of Object.values(os.networkInterfaces()).flat())
+    if (a.family === 'IPv4' && !a.internal) console.log(`У твоїй мережі: http://${a.address}:${PORT}`);
+});
