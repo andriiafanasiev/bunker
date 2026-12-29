@@ -13,6 +13,12 @@ const FILES = {
   '/': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
+  '/img/icon.svg': ['img/icon.svg', 'image/svg+xml'],
+  '/img/icon-180.png': ['img/icon-180.png', 'image/png'],
+  '/img/icon-192.png': ['img/icon-192.png', 'image/png'],
+  '/img/icon-512.png': ['img/icon-512.png', 'image/png'],
+  '/img/preview.png': ['img/preview.png', 'image/png'],
 };
 const META = { cats: CATS, themes: Object.entries(THEMES).map(([id, t]) => ({ id, name: t.name, about: t.about, paint: t.paint })) };
 const rooms = new Map();
@@ -44,12 +50,27 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   process.exit(0);
 });
 
+// Месенджерам потрібна повна адреса картинки, тому підставляємо її з запиту
+function page(html, req) {
+  const host = /^[\w.-]+(:\d+)?$/.test(req.headers.host ?? '') ? req.headers.host : `localhost:${PORT}`;
+  const origin = `${/^https\b/.test(req.headers['x-forwarded-proto'] ?? '') ? 'https' : 'http'}://${host}`;
+  const code = req.url.match(/[?&]r=(\d{5})(?!\d)/)?.[1];
+  const vars = {
+    ORIGIN: origin, URL: code ? `${origin}/?r=${code}` : `${origin}/`,
+    TITLE: code ? `Бункер: тебе кличуть у кімнату ${code}` : 'Бункер: місць вистачить не всім',
+    ABOUT: code ? 'Заходь, отримуй картки й доводь, що зовні має лишитися хтось інший.' : 'Гра для компанії. Відкривайте картки, сперечайтесь і голосуйте, хто лишиться зовні.',
+  };
+  return html.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k]);
+}
+
 const server = http.createServer(async (req, res) => {
   const file = FILES[req.url.split('?')[0]];
   if (!file) { res.writeHead(404).end('404'); return; }
   try {
-    const body = await readFile(new URL(`./public/${file[0]}`, import.meta.url));
-    res.writeHead(200, { 'content-type': `${file[1]}; charset=utf-8`, 'cache-control': 'no-cache' }).end(body);
+    const raw = await readFile(new URL(`./public/${file[0]}`, import.meta.url));
+    const png = file[1] === 'image/png';
+    res.writeHead(200, { 'content-type': png ? file[1] : `${file[1]}; charset=utf-8`, 'cache-control': png ? 'public, max-age=86400' : 'no-cache' });
+    res.end(file[0] === 'index.html' ? page(raw.toString(), req) : raw);
   } catch { res.writeHead(500).end('500'); }
 });
 

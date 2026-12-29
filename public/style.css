@@ -132,12 +132,8 @@ dialog .btns { display: grid; gap: 8px; margin-top: 16px; }
 #toast.on { transform: translate(-50%, 0); visibility: visible; }
 
 @media (max-width: 1150px) { .themes, .opts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-/* Персонажі */
-.face { display: inline-block; flex: none; width: 34px; line-height: 0; }
-.face svg { width: 100%; height: auto; display: block; }
 .people li { gap: 10px; padding: 5px 0; }
 .people .who { flex: 1; }
-.file header .face { align-self: center; }
 .file h3 { flex: 1; }
 
 /* Голосування: монітор на всю кімнату */
@@ -150,7 +146,6 @@ dialog .btns { display: grid; gap: 8px; margin-top: 16px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
 .tile { position: relative; background: #fff; border-radius: 10px; box-shadow: 0 4px 0 #a9b8bb; }
 .tile .pick { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 84px; padding: 10px 14px; border: 0; border-radius: 10px; background: none; text-align: left; font-weight: 400; }
-.tile .pick .face { width: 48px; }
 .tile .who { flex: 1; }
 .tile strong { display: block; font: 900 27px/1 var(--sign); overflow-wrap: anywhere; }
 .tile small { display: block; margin-top: 3px; font-size: 15px; line-height: 1.2; color: var(--dim); }
@@ -158,7 +153,6 @@ dialog .btns { display: grid; gap: 8px; margin-top: 16px; }
 .tile.on { box-shadow: 0 0 0 4px var(--ink); }
 .tile.chosen { box-shadow: 0 0 0 4px var(--red); }
 .tile.safe, .tile.dead { background: #c9d5d8; box-shadow: none; }
-.tile.dead .face { filter: grayscale(1); opacity: .55; }
 .peek { padding: 0 14px 14px; }
 .peek li { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 16px; line-height: 1.3; }
 .peek li span { color: var(--dim); }
@@ -168,9 +162,7 @@ dialog .btns { display: grid; gap: 8px; margin-top: 16px; }
 .monitor > footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; min-height: 44px; }
 .ballots { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 14px; }
 .ballots:not(:empty) { padding-bottom: 10px; }
-.ballot { display: flex; align-items: center; }
-.ballot .face { width: 28px; }
-.ballot b { font: 900 20px/1 var(--sign); }
+.ballot { max-width: 100%; padding: 3px 9px; border-radius: 4px; background: var(--ink); color: #fff; font: 700 19px/1.15 var(--sign); overflow-wrap: anywhere; }
 .eject { position: fixed; z-index: 8; inset: 0; overflow: hidden; display: grid; align-items: start; background: #e9a15f; }
 
 /* Часова шкала: --el показує, скільки вже минуло на сервері */
@@ -189,8 +181,8 @@ dialog .btns { display: grid; gap: 8px; margin-top: 16px; }
 .leaf { inset: 0; background: linear-gradient(100deg, #a3b3af, #71827e); animation: shut .5s cubic-bezier(.6, 0, 1, .6) calc(var(--cut2) + 1.7s) both; }
 .leaf::before { content: ''; position: absolute; left: 50%; top: 50%; width: 58%; aspect-ratio: 1; border: 14px solid var(--red); border-radius: 50%; transform: translate(-50%, -50%); background: linear-gradient(var(--red), var(--red)) center / 12px 100% no-repeat, linear-gradient(var(--red), var(--red)) center / 100% 12px no-repeat; }
 @keyframes shut { from { transform: translateX(-104%); } }
-.face.fly { position: absolute; width: min(24vw, 150px); left: 62%; bottom: 17%; animation: fly 1.5s cubic-bezier(.2, .5, .5, 1) calc(var(--cut2) + .3s) both; }
-@keyframes fly { 0% { left: 14%; bottom: 19%; transform: rotate(0) scale(.85); } 45% { left: 42%; bottom: 46%; transform: rotate(260deg); } 80% { left: 60%; bottom: 16%; transform: rotate(540deg); } 90% { bottom: 20%; transform: rotate(635deg); } 100% { left: 62%; bottom: 17%; transform: rotate(720deg); } }
+.fly { position: absolute; max-width: 44vw; padding: 12px 20px; border-radius: 6px; background: #fff; color: var(--ink); font: 900 clamp(34px, 5vw, 60px)/1 var(--sign); overflow-wrap: anywhere; box-shadow: 0 6px 0 rgb(0 0 0 / .4); transform: rotate(-9deg); left: 52%; bottom: 17%; animation: fly 1.5s cubic-bezier(.2, .5, .5, 1) calc(var(--cut2) + .3s) both; }
+@keyframes fly { 0% { left: 14%; bottom: 19%; transform: rotate(0) scale(.85); } 45% { left: 42%; bottom: 46%; transform: rotate(260deg); } 80% { left: 50%; bottom: 16%; transform: rotate(540deg); } 90% { bottom: 20%; transform: rotate(635deg); } 100% { left: 52%; bottom: 17%; transform: rotate(711deg); } }
 .words { position: relative; padding: max(5vh, env(safe-area-inset-top)) max(5vw, 18px) 0; color: #fff; font-size: 19px; }
 .words h1 { font-size: clamp(50px, 8vw, 104px); line-height: .9; margin-bottom: 10px; animation: wipe .8s steps(18) calc(var(--cut2) + 2s) both; }
 .words p, .words button { animation: cutin .3s calc(var(--cut2) + 2.8s) both; }
@@ -261,6 +253,7 @@ dialog .btns { display: grid; gap: 8px; margin-top: 16px; }
   .files .closed { display: none; }
   .files .file h3 { font-size: 32px; }
   .files .file dl > div { font-size: 17px; }
+  .files .file dt { font-size: 15px; white-space: nowrap; }
   .left { display: flex; gap: 5px; padding-top: 10px; }
   .left i { flex: 1; max-width: 34px; height: 12px; background: var(--cover); border-radius: 2px 4px 3px 3px; }
 
@@ -269,10 +262,9 @@ dialog .btns { display: grid; gap: 8px; margin-top: 16px; }
   .monitor > header { margin-bottom: 12px; align-items: flex-start; }
   .monitor > header p { font-size: 16px; line-height: 1.3; margin-top: 4px; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-  .tile .pick { position: relative; flex-direction: column; justify-content: center; gap: 6px; min-height: 142px; padding: 10px 6px; text-align: center; }
-  .tile .pick .face { width: 52px; }
+  .tile .pick { position: relative; flex-direction: column; justify-content: center; gap: 6px; min-height: 104px; padding: 26px 6px 12px; text-align: center; }
   .tile .who { flex: none; width: 100%; }
-  .tile strong { font-size: 24px; }
+  .tile strong { font-size: 28px; }
   .tile small { font-size: 14px; }
   .tile .voted { position: absolute; top: 8px; right: 6px; font-size: 16px; }
   .tile.on { grid-column: 1 / -1; }

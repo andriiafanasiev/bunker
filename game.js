@@ -18,7 +18,6 @@ const years = n => {
   if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return `${n} роки`;
   return `${n} років`;
 };
-const COLORS = Array.from({ length: MAX_PLAYERS }, (_, i) => i);
 const cleanName = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 20);
 const fail = msg => { throw new Error(msg); };
 
@@ -78,7 +77,7 @@ export class Room {
     }
     if (this.phase !== 'lobby') fail('Гра вже йде. Дочекайся наступної');
     if (this.players.length >= MAX_PLAYERS) fail(`Кімната повна, максимум ${MAX_PLAYERS}`);
-    const p = { id: randomBytes(4).toString('hex'), token: randomBytes(16).toString('hex'), device, name, color: COLORS.find(c => !this.players.some(x => x.color === c)), online: false, alive: true, left: false, cards: {}, open: [] };
+    const p = { id: randomBytes(4).toString('hex'), token: randomBytes(16).toString('hex'), device, name, online: false, alive: true, left: false, cards: {}, open: [] };
     this.players.push(p);
     this.hostId ??= p.id;
     this.ownerId ??= p.id;
@@ -424,7 +423,7 @@ export class Room {
       verdict: { yes: v.filter(Boolean).length, no: v.filter(x => !x).length, mine: this.verdict[me.id] ?? null },
       special: me.special && this.phase !== 'lobby' ? { ...SPECIALS[me.special], used: me.specialUsed } : null,
       players: this.players.map(p => ({
-        id: p.id, name: p.name, color: p.color, online: p.online, alive: p.alive, left: p.left, open: p.open,
+        id: p.id, name: p.name, online: p.online, alive: p.alive, left: p.left, open: p.open,
         immune: !!p.immune, mute: !!p.mute, voted: voting && !!this.ballots[p.id],
         cards: Object.fromEntries(Object.keys(CATS).map(c => [c, p === me || p.open.includes(c) ? p.cards[c] ?? null : null])),
       })),
