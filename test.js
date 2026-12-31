@@ -50,7 +50,8 @@ console.log('1500 ігор зіграно, помилок немає');
   const r = new Room('2');
   const [a, b, c] = ['Аня', 'Боря', 'Віка'].map(n => Object.assign(r.join(n, 'dev-' + n), { online: true }));
   r.act(a, { t: 'start' });
-  const r2 = Room.restore(JSON.parse(JSON.stringify(r)), () => {});
+  const r2 = Room.restore(JSON.parse(JSON.stringify(r)));
+  r2.players.forEach(p => r2.offline(p));
   assert.equal(r2.phase, 'reveal');
   assert.deepEqual(r2.players[1].cards, b.cards);
   assert.equal(r2.join('Зовсім інше', 'dev-Боря').id, b.id, 'пристрій упізнано');
@@ -60,6 +61,5 @@ console.log('1500 ігор зіграно, помилок немає');
   assert(!JSON.stringify(r.view(a)).includes(b.device) && !JSON.stringify(r.view(a)).includes(b.token), 'витік токена');
   r.act(a, { t: 'kick', id: c.id });
   assert.throws(() => r.join('Віка', 'dev-Віка'), /прибрав/);
-  r.reset(); r2.reset();
   console.log('Збереження й повернення працюють');
 }

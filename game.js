@@ -5,6 +5,7 @@ export const MIN_PLAYERS = 3;
 export const MAX_PLAYERS = 16;
 const RESULT_SEC = 25;
 const VOTE_SEC = 90;
+const HOST_WAIT_MS = 30000;
 
 const pick = a => a[randomInt(a.length)];
 const between = (a, b) => a + randomInt(b - a + 1);
@@ -40,19 +41,17 @@ export const SPECIALS = {
 };
 
 export class Room {
-  constructor(code, onChange = () => {}) {
+  constructor(code) {
     this.code = code;
-    this.onChange = onChange;
     this.players = [];
     this.hostId = null;
     this.ownerId = null; // хто створив кімнату: повернувшись, знову стає ведучим
     this.settings = { themes: ['classic'], mix: false, spots: 0, rounds: 5, talk: 180 };
-    this.touched = Date.now();
+    this.kicked = [];
     this.reset();
   }
 
   reset() {
-    clearTimeout(this.timer);
     Object.assign(this, { phase: 'lobby', round: 0, order: [], turn: 0, shown: false, endsAt: 0, world: null,
       spots: 0, ballots: {}, tied: null, tieVotes: [], votesLeft: 0, result: null, verdict: {}, log: [], used: {} });
   }
@@ -93,6 +92,7 @@ export class Room {
 
   remove(p) {
     if (this.ownerId === p.id) this.ownerId = null;
+    this.offline(p);
     if (this.phase === 'lobby') this.players = this.players.filter(x => x !== p);
     else {
       const wasCurrent = this.phase === 'reveal' && this.order[this.turn] === p.id;
@@ -112,6 +112,23 @@ export class Room {
       }
     }
     if (this.hostId === p.id) this.passHost();
+  }
+
+  // --- хто на зв'язку ---
+  missing(live) { return this.players.filter(p => p.online && !live.has(p.id)); }
+  hostLost() {
+    const h = this.get(this.hostId);
+    return !!h && !h.online && Date.now() - (h.gone ?? 0) > HOST_WAIT_MS && this.players.some(p => p.online && !p.left);
+  }
+  offline(p) { p.online = false; p.gone = Date.now(); }
+  arrive(p, live) {
+    this.missing(live).forEach(x => this.offline(x));
+    // усі були відключені: даємо час роздивитись, перш ніж таймер спливе
+    if (this.endsAt && !this.players.some(x => x.online)) this.endsAt = Math.max(this.endsAt, Date.now() + 15000);
+    p.online = true;
+    const host = this.get(this.hostId);
+    if (p.id === this.ownerId) this.hostId = p.id;
+    else if (!host || host.left) this.passHost();
   }
 
   passHost() {
@@ -184,10 +201,12 @@ export class Room {
     else if (this.phase === 'vote') this.tally();
     else if (this.phase === 'result') this.afterResult();
   }
-  setTimer(sec) {
-    clearTimeout(this.timer);
-    this.endsAt = sec ? Date.now() + sec * 1000 : 0;
-    if (sec) { this.timer = setTimeout(() => { this.timeUp(); this.onChange(); }, sec * 1000); this.timer.unref?.(); }
+  setTimer(sec) { this.endsAt = sec ? Date.now() + sec * 1000 : 0; }
+  // Час відлічує сервер. Копій може бути кілька, тож спрацьовує лише перша
+  tick() {
+    if (!this.endsAt || Date.now() < this.endsAt) return false;
+    this.timeUp();
+    return true;
   }
 
   startRound() {
@@ -323,7 +342,6 @@ export class Room {
   }
 
   act(p, m) {
-    this.touched = Date.now();
     const host = () => p.id === this.hostId || fail('Це може тільки ведучий');
     const phase = (...x) => x.includes(this.phase) || fail('Запізно, гра вже пішла далі');
     const mine = this.order[this.turn] === p.id;
@@ -385,6 +403,7 @@ export class Room {
         const x = this.get(m.id);
         if (!x || x === p) fail('Немає кого прибирати');
         x.kicked = true;
+        this.kicked = [...this.kicked, x.id].slice(-50);
         this.remove(x);
         break;
       }
@@ -393,17 +412,11 @@ export class Room {
     }
   }
 
-  // --- збереження на диск, щоб перезапуск сервера не вбивав партії ---
-  toJSON() {
-    const { timer, onChange, used, ...rest } = this;
-    return { ...rest, used: Object.fromEntries(Object.entries(used).map(([k, v]) => [k, [...v]])) };
-  }
-  static restore(data, onChange) {
-    const r = new Room(data.code, onChange);
-    Object.assign(r, data);
+  // --- збереження ---
+  toJSON() { return { ...this, used: Object.fromEntries(Object.entries(this.used).map(([k, v]) => [k, [...v]])) }; }
+  static restore(data) {
+    const r = Object.assign(new Room(data.code), data);
     r.used = Object.fromEntries(Object.entries(data.used).map(([k, v]) => [k, new Set(v)]));
-    r.players.forEach(p => { p.online = false; });
-    if (r.endsAt) r.setTimer(Math.max(15, Math.ceil((r.endsAt - Date.now()) / 1000)));
     return r;
   }
 

@@ -53,10 +53,11 @@ function toast(text) {
 function connect() {
   if (ws && ws.readyState < 2) return;
   const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
-  sock.onopen = () => { retry = 0; if (session) send({ t: 'resume', ...session }); };
+  sock.onopen = () => { if (session) send({ t: 'resume', ...session }); else retry = 0; };
   sock.onclose = () => {
     if (sock !== ws) return;
-    if (state) toast('Зв\'язок зник, підключаюсь знову');
+    // хостинг сам розриває довгі з'єднання, про коротку перерву не кажемо
+    if (state && retry === 2) toast('Зв\'язок зник, підключаюсь знову');
     setTimeout(connect, Math.min(8000, 500 * 2 ** retry++));
   };
   sock.onmessage = e => { if (sock === ws) receive(JSON.parse(e.data)); };
@@ -82,20 +83,24 @@ function receive(m) {
     if (m.why !== 'left') toast(m.why === 'kick' ? 'Ведучий прибрав тебе з кімнати' : `Кімнати ${code ?? ''} вже немає`);
   }
   if (m.t === 'error') toast(m.text);
-  if (m.t === 'state') { state = m.s; skew = m.s.now - Date.now(); render(); }
+  if (m.t === 'state') { retry = 0; state = m.s; skew = m.s.now - Date.now(); render(); }
 }
 
 // Після сну телефона сокет часто вдає живого. Питаємо сервер і без відповіді підключаємось наново
 let probe;
 function wake() {
   if (document.hidden) return;
+  checkLine();
+  if (state) keepAwake();
+}
+function checkLine() {
   if (ws?.readyState === 1) {
     ws.send('{"t":"hi"}');
     clearTimeout(probe);
     probe = setTimeout(() => { const old = ws; ws = null; old.close(); connect(); }, 2500);
-  } else connect();
-  if (state) keepAwake();
+  } else if (ws?.readyState !== 0) connect();
 }
+setInterval(() => { if (!document.hidden && ws?.readyState === 1) checkLine(); }, 15000);
 for (const ev of ['pageshow', 'online', 'focus']) addEventListener(ev, wake);
 document.addEventListener('visibilitychange', wake);
 
